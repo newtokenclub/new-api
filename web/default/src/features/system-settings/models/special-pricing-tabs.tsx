@@ -6,7 +6,7 @@ it under the terms of the GNU Affero General Public License as published by
 the Free Software Foundation, either version 3 of the License, or
 (at your option) any later version.
 */
-import { Save } from 'lucide-react'
+import { Plus, Save, Trash2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -14,6 +14,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 
 import { useUpdateOption } from '../hooks/use-update-option'
+import { usePricingSymbol } from './use-pricing-symbol'
 import {
   HappyWanPricingFields,
   parseHappyWanPricing,
@@ -28,9 +29,11 @@ type Props = {
   SeedAudioPricing: string
   ImageResolutionPricing: string
 }
-const tiers = ['1K', '2K', '3K', '4K', '8K'] as const
-
-function SaveButton(props: { onClick: () => void; pending: boolean }) {
+function SaveButton(props: {
+  onClick: () => void
+  pending: boolean
+  disabled?: boolean
+}) {
   const { t } = useTranslation()
   return (
     <div className='flex justify-end'>
@@ -38,7 +41,7 @@ function SaveButton(props: { onClick: () => void; pending: boolean }) {
         type='button'
         size='sm'
         onClick={props.onClick}
-        disabled={props.pending}
+        disabled={props.pending || props.disabled}
       >
         <Save data-icon='inline-start' />
         {props.pending ? t('Saving...') : t('Save model prices')}
@@ -104,22 +107,63 @@ export function ImageModelPricingTab({
 }: Props) {
   const { t } = useTranslation()
   const update = useUpdateOption()
-  const [raw, setRaw] = useState(imageRaw || '{}')
+  const currencySymbol = usePricingSymbol()
   const [newModel, setNewModel] = useState('')
-  useEffect(() => setRaw(imageRaw || '{}'), [imageRaw])
-  let models: Record<string, Record<string, number>> = {}
-  try {
-    const parsed: unknown = JSON.parse(raw || '{}')
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      models = parsed as typeof models
+  const [models, setModels] = useState<Record<string, Record<string, string>>>(
+    {}
+  )
+  const [newTiers, setNewTiers] = useState<Record<string, string>>({})
+  useEffect(() => {
+    try {
+      const parsed: unknown = JSON.parse(imageRaw || '{}')
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        setModels(
+          Object.fromEntries(
+            Object.entries(parsed as Record<string, Record<string, number>>).map(
+              ([name, prices]) => [
+                name,
+                Object.fromEntries(
+                  Object.entries(prices || {}).map(([tier, price]) => [
+                    tier,
+                    String(price),
+                  ])
+                ),
+              ]
+            )
+          )
+        )
+      }
+    } catch {
+      setModels({})
     }
-  } catch {
-    /* keep the editable value; the server validates on save */
+  }, [imageRaw])
+  const updateModel = (
+    name: string,
+    prices: Record<string, string>
+  ) => setModels((current) => ({ ...current, [name]: prices }))
+  const hasIncompletePrices = Object.values(models).some(
+    (prices) =>
+      Object.keys(prices).length === 0 ||
+      Object.values(prices).some(
+        (value) => value.trim() === '' || !Number.isFinite(Number(value))
+      )
+  )
+  const save = () => {
+    const numericModels = Object.fromEntries(
+      Object.entries(models).map(([name, prices]) => [
+        name,
+        Object.fromEntries(
+          Object.entries(prices)
+            .filter(([, value]) => value.trim() !== '')
+            .map(([tier, value]) => [tier, Number(value)])
+        ),
+      ])
+    )
+    update.mutate({
+      key: 'ImageResolutionPricing',
+      value: JSON.stringify(numericModels, null, 2),
+    })
   }
-  const setModelPrices = (name: string, prices: Record<string, number>) =>
-    setRaw(JSON.stringify({ ...models, [name]: prices }, null, 2))
-  const save = () =>
-    update.mutate({ key: 'ImageResolutionPricing', value: raw })
   return (
     <div className='space-y-5 rounded-lg border p-4'>
       <div>
@@ -128,7 +172,7 @@ export function ImageModelPricingTab({
         </h3>
         <p className='text-muted-foreground mt-1 text-sm'>
           {t(
-            'Configure a per-image price for each resolution tier. These models require resolution; size is rejected.'
+          'Add the resolution tiers supported by each model and set a price per image. These models require resolution; size is rejected.'
           )}
         </p>
       </div>
@@ -146,7 +190,7 @@ export function ImageModelPricingTab({
             if (!name || models[name]) {
               return
             }
-            setModelPrices(name, {})
+            updateModel(name, {})
             setNewModel('')
           }}
         >
@@ -165,42 +209,103 @@ export function ImageModelPricingTab({
               onClick={() => {
                 const next = { ...models }
                 delete next[modelName]
-                setRaw(JSON.stringify(next, null, 2))
+                setModels(next)
+                setNewTiers((current) => {
+                  const nextTiers = { ...current }
+                  delete nextTiers[modelName]
+                  return nextTiers
+                })
               }}
             >
+              <Trash2 className='mr-1 size-4' />
               {t('Delete')}
             </Button>
           </div>
-          <div className='grid gap-3 sm:grid-cols-2 lg:grid-cols-5'>
-            {tiers.map((tier) => (
+          <div className='grid gap-3 sm:grid-cols-2 lg:grid-cols-4'>
+            {Object.entries(prices).map(([tier, price]) => (
               <label key={tier} className='space-y-1 text-sm'>
-                <span>
-                  {tier} {t('USD per image')}
+                <span className='flex items-center justify-between gap-2'>
+                  <span>{tier} · {currencySymbol}/{t('Image')}</span>
+                  <button
+                    type='button'
+                    className='text-muted-foreground hover:text-destructive'
+                    aria-label={t('Remove resolution {{resolution}}', { resolution: tier })}
+                    onClick={() => {
+                      const next = { ...prices }
+                      delete next[tier]
+                      updateModel(modelName, next)
+                    }}
+                  >
+                    <Trash2 className='size-3.5' />
+                  </button>
                 </span>
                 <Input
                   inputMode='decimal'
-                  value={prices[tier] ?? ''}
-                  placeholder='0.04'
+                  value={price}
+                  placeholder='0.00'
                   onChange={(e) => {
                     const value = e.target.value
-                    if (value !== '' && !/^\d+(\.\d*)?$|^\.\d+$/.test(value)) {
+                    if (value !== '' && !/^\d*(\.\d{0,2})?$/.test(value)) {
                       return
                     }
                     const next = { ...prices }
                     if (value === '') {
                       delete next[tier]
                     } else {
-                      next[tier] = Number(value)
+                      next[tier] = value
                     }
-                    setModelPrices(modelName, next)
+                    updateModel(modelName, next)
                   }}
                 />
               </label>
             ))}
           </div>
+          <div className='flex max-w-xl gap-2'>
+            <Input
+              value={newTiers[modelName] ?? ''}
+              placeholder={t('Resolution, e.g. 1K or 6K')}
+              onChange={(event) =>
+                setNewTiers((current) => ({
+                  ...current,
+                  [modelName]: event.target.value,
+                }))
+              }
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') {
+                  event.preventDefault()
+                  const tier = (newTiers[modelName] ?? '').trim().toUpperCase()
+                  if (!/^[A-Z0-9][A-Z0-9._-]{0,31}$/.test(tier) || prices[tier] !== undefined) return
+                  updateModel(modelName, { ...prices, [tier]: '' })
+                  setNewTiers((current) => ({ ...current, [modelName]: '' }))
+                }
+              }}
+            />
+            <Button
+              type='button'
+              variant='outline'
+              onClick={() => {
+                const tier = (newTiers[modelName] ?? '').trim().toUpperCase()
+                if (!/^[A-Z0-9][A-Z0-9._-]{0,31}$/.test(tier) || prices[tier] !== undefined) return
+                updateModel(modelName, { ...prices, [tier]: '' })
+                setNewTiers((current) => ({ ...current, [modelName]: '' }))
+              }}
+            >
+              <Plus data-icon='inline-start' />
+              {t('Add resolution')}
+            </Button>
+          </div>
         </div>
       ))}
-      <SaveButton onClick={save} pending={update.isPending} />
+      {hasIncompletePrices && (
+        <p className='text-destructive text-sm'>
+          {t('Enter a price for every resolution before saving.')}
+        </p>
+      )}
+      <SaveButton
+        onClick={save}
+        pending={update.isPending}
+        disabled={hasIncompletePrices}
+      />
     </div>
   )
 }

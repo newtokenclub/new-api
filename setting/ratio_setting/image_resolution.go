@@ -2,6 +2,7 @@ package ratio_setting
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 	"sync"
 
@@ -9,6 +10,8 @@ import (
 )
 
 const ImageResolutionPricingOption = "ImageResolutionPricing"
+
+var imageResolutionTierPattern = regexp.MustCompile(`^[A-Z0-9][A-Z0-9._-]{0,31}$`)
 
 // ImageResolutionPricing maps model names to per-image prices by resolution tier.
 type ImageResolutionPricing map[string]map[string]float64
@@ -40,7 +43,7 @@ func UpdateImageResolutionPricingByJSONString(value string) error {
 		canonical := make(map[string]float64, len(prices))
 		for resolution, price := range prices {
 			resolution = strings.ToUpper(strings.TrimSpace(resolution))
-			if resolution != "1K" && resolution != "2K" && resolution != "3K" && resolution != "4K" && resolution != "8K" {
+			if !imageResolutionTierPattern.MatchString(resolution) {
 				return fmt.Errorf("unsupported image resolution %q for model %s", resolution, modelName)
 			}
 			if price < 0 {
